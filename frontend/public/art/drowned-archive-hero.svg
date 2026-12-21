@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#090b11"/>
+      <stop offset="55%" stop-color="#14182b"/>
+      <stop offset="100%" stop-color="#0d111c"/>
+    </linearGradient>
+    <radialGradient id="moon" cx="72%" cy="28%" r="32%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.32"/>
+      <stop offset="50%" stop-color="#4c1d95" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#090b11" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lantern" cx="38%" cy="64%" r="24%">
+      <stop offset="0%" stop-color="#d4a853" stop-opacity="0.38"/>
+      <stop offset="60%" stop-color="#d4a853" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#090b11" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="500" fill="url(#sky)"/>
+  <rect width="1200" height="500" fill="url(#moon)"/>
+  <circle cx="860" cy="135" r="46" fill="#e2e8f0" opacity="0.14"/>
+  <circle cx="860" cy="135" r="34" fill="#f8fafc" opacity="0.18"/>
+  <!-- Stone arches of the drowned archive -->
+  <path d="M0 500 L0 190 Q180 80 360 190 L360 500 Z" fill="#0d1019" opacity="0.9"/>
+  <path d="M290 500 L290 150 Q520 35 750 150 L750 500 Z" fill="#111524" opacity="0.88"/>
+  <path d="M680 500 L680 210 Q940 100 1200 210 L1200 500 Z" fill="#0c0f18" opacity="0.92"/>
+  <!-- Sealed iron-bound chamber door -->
+  <path d="M445 430 L445 265 Q520 205 595 265 L595 430 Z" fill="#080a10" stroke="#d4a853" stroke-opacity="0.35" stroke-width="2"/>
+  <line x1="445" y1="315" x2="595" y2="315" stroke="#d4a853" stroke-opacity="0.22" stroke-width="2"/>
+  <line x1="445" y1="365" x2="595" y2="365" stroke="#d4a853" stroke-opacity="0.22" stroke-width="2"/>
+  <circle cx="520" cy="340" r="8" fill="#d4a853" opacity="0.5"/>
+  <!-- Lantern glow -->
+  <rect width="1200" height="500" fill="url(#lantern)"/>
+  <!-- Rising tide waterlines -->
+  <path d="M0 418 Q180 404 360 418 T720 416 T1080 420 T1200 415 L1200 500 L0 500 Z" fill="#090d16" opacity="0.85"/>
+  <path d="M0 445 Q220 432 440 446 T880 444 T1200 448 L1200 500 L0 500 Z" fill="#070910" opacity="0.95"/>
+  <path d="M60 426 Q240 418 420 426" stroke="#8b5cf6" stroke-opacity="0.25" stroke-width="1.5" fill="none"/>
+  <path d="M520 452 Q760 442 1020 452" stroke="#d4a853" stroke-opacity="0.22" stroke-width="1.5" fill="none"/>
+</svg>

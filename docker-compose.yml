@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: storyverse-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: storyverse
+      POSTGRES_PASSWORD: storyverse_dev_password
+      POSTGRES_DB: storyverse
+    ports:
+      - "5432:5432"
+    volumes:
+      - storyverse_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U storyverse -d storyverse"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  storyverse_pgdata:
