@@ -78,3 +78,28 @@ def test_stream_parser_strips_leading_colons_and_suppresses_player_speaker() -> 
     completed = {e.speaker: e.full_text for e in events if isinstance(e, SpeakerCompleted)}
     assert completed["Mira"] == '"Thank you. I will keep it safe."'
     assert not completed["Mira"].startswith(":")
+
+
+def test_stream_parser_rejects_incomplete_state_block() -> None:
+    raw = "[[SPEAKER:Narrator]]\nPartial stream.\n[[STATE]]\n{\"location\": \"Hall\""
+    parser = StreamProtocolParser()
+    parser.feed(raw)
+    with pytest.raises(ValueError, match="Incomplete AI stream"):
+        parser.finish()
+
+
+def test_stream_parser_never_leaks_stray_end_markers() -> None:
+    raw = (
+        "[[SPEAKER:Mira]]\n"
+        '"Stay alert."\n'
+        "[[END_STATE]]\n"
+        "[[STATE]]\n{}\n[[END_STATE]]\n"
+        "[[END_SUGGESTIONS]]"
+    )
+    parser = StreamProtocolParser(valid_speakers={"Narrator", "Mira"})
+    events = parser.feed(raw)
+    end_events, _ = parser.finish()
+    all_text = "".join(e.text for e in [*events, *end_events] if isinstance(e, TextDelta))
+    assert "END_STATE" not in all_text
+    assert "END_SUGGESTIONS" not in all_text
+    assert "[[" not in all_text

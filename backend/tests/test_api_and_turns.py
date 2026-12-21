@@ -83,6 +83,7 @@ async def test_story_character_and_session_lifecycle_with_isolation(client) -> N
     # 3. user_beta cannot start a session on user_alpha's private custom story
     private_denied = await client.post(
         f"/api/stories/{story['id']}/sessions",
+        headers={"X-Owner-Id": "user_beta"},
         json={"owner_id": "user_beta", "title": "Unauthorized"},
     )
     assert private_denied.status_code == 404
@@ -91,12 +92,14 @@ async def test_story_character_and_session_lifecycle_with_isolation(client) -> N
     sess_a = (
         await client.post(
             f"/api/stories/{story['id']}/sessions",
+            headers={"X-Owner-Id": "user_alpha"},
             json={"owner_id": "user_alpha", "title": "Alpha Run"},
         )
     ).json()
     sess_b = (
         await client.post(
             f"/api/stories/{DROWNED_ARCHIVE_ID}/sessions",
+            headers={"X-Owner-Id": "user_beta"},
             json={"owner_id": "user_beta", "title": "Beta Run"},
         )
     ).json()
@@ -120,15 +123,18 @@ async def test_drowned_archive_end_to_end_and_session_independence(
     client, turn_service: TurnService
 ) -> None:
     # Start two independent sessions of The Drowned Archive
+    hdr = {"X-Owner-Id": "demo_player"}
     s1 = (
         await client.post(
             f"/api/stories/{DROWNED_ARCHIVE_ID}/sessions",
+            headers=hdr,
             json={"owner_id": "demo_player", "title": "Run 1"},
         )
     ).json()
     s2 = (
         await client.post(
             f"/api/stories/{DROWNED_ARCHIVE_ID}/sessions",
+            headers=hdr,
             json={"owner_id": "demo_player", "title": "Run 2"},
         )
     ).json()
@@ -156,13 +162,13 @@ async def test_drowned_archive_end_to_end_and_session_independence(
     )
     assert t2.status == TurnStatus.COMPLETED.value
 
-    state1 = (await client.get(f"/api/sessions/{s1['id']}/state")).json()
+    state1 = (await client.get(f"/api/sessions/{s1['id']}/state", headers=hdr)).json()
     assert "Brass Key" not in state1["state_data"]["inventory"]
     assert state1["state_data"]["item_owners"]["Brass Key"] == "Mira"
     assert state1["version"] == 3
 
     # Independent session s2 must still have the Brass Key!
-    state2 = (await client.get(f"/api/sessions/{s2['id']}/state")).json()
+    state2 = (await client.get(f"/api/sessions/{s2['id']}/state", headers=hdr)).json()
     assert "Brass Key" in state2["state_data"]["inventory"]
     assert state2["version"] == 1
 
@@ -188,11 +194,11 @@ async def test_drowned_archive_end_to_end_and_session_independence(
         emit=_noop_emit,
     )
     assert t4.status == TurnStatus.COMPLETED.value
-    state1_after = (await client.get(f"/api/sessions/{s1['id']}/state")).json()
+    state1_after = (await client.get(f"/api/sessions/{s1['id']}/state", headers=hdr)).json()
     assert state1_after["state_data"]["flags"]["chamber_unlocked"] is False
 
     # Verify idempotency: repeating req-2 replays without creating duplicate messages
-    msgs_before = (await client.get(f"/api/sessions/{s1['id']}/messages")).json()
+    msgs_before = (await client.get(f"/api/sessions/{s1['id']}/messages", headers=hdr)).json()
     replayed_events: list[dict] = []
 
     async def capture(ev: dict) -> None:
@@ -208,7 +214,7 @@ async def test_drowned_archive_end_to_end_and_session_independence(
     )
     assert t2_replay.id == t2.id
     assert any(e.get("replayed") is True for e in replayed_events)
-    msgs_after = (await client.get(f"/api/sessions/{s1['id']}/messages")).json()
+    msgs_after = (await client.get(f"/api/sessions/{s1['id']}/messages", headers=hdr)).json()
     assert len(msgs_after) == len(msgs_before)
 
 
@@ -216,9 +222,11 @@ async def test_drowned_archive_end_to_end_and_session_independence(
 async def test_invalid_character_concurrent_turn_and_failure_recovery(
     client, session_factory, test_settings
 ) -> None:
+    hdr = {"X-Owner-Id": "tester"}
     s1 = (
         await client.post(
             f"/api/stories/{DROWNED_ARCHIVE_ID}/sessions",
+            headers=hdr,
             json={"owner_id": "tester"},
         )
     ).json()
@@ -257,8 +265,8 @@ async def test_invalid_character_concurrent_turn_and_failure_recovery(
     await task1
 
     # 3. Provider failure & timeout recovery + safe retry with same client_request_id
-    state_before = (await client.get(f"/api/sessions/{s1['id']}/state")).json()
-    msgs_before = (await client.get(f"/api/sessions/{s1['id']}/messages")).json()
+    state_before = (await client.get(f"/api/sessions/{s1['id']}/state", headers=hdr)).json()
+    msgs_before = (await client.get(f"/api/sessions/{s1['id']}/messages", headers=hdr)).json()
 
     failed_events: list[dict] = []
 
@@ -282,8 +290,8 @@ async def test_invalid_character_concurrent_turn_and_failure_recovery(
     assert timeout_turn.status == TurnStatus.FAILED.value
 
     # State and messages must remain uncorrupted
-    state_after_fail = (await client.get(f"/api/sessions/{s1['id']}/state")).json()
-    msgs_after_fail = (await client.get(f"/api/sessions/{s1['id']}/messages")).json()
+    state_after_fail = (await client.get(f"/api/sessions/{s1['id']}/state", headers=hdr)).json()
+    msgs_after_fail = (await client.get(f"/api/sessions/{s1['id']}/messages", headers=hdr)).json()
     assert state_after_fail["version"] == state_before["version"]
     assert len(msgs_after_fail) == len(msgs_before)
 
@@ -315,6 +323,7 @@ async def test_websocket_streaming_and_reconnect_persistence(
     with TestClient(app) as sync_client:
         sess_resp = sync_client.post(
             f"/api/stories/{DROWNED_ARCHIVE_ID}/sessions",
+            headers={"X-Owner-Id": "ws_user"},
             json={"owner_id": "ws_user"},
         )
         assert sess_resp.status_code == 201

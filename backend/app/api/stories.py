@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Header, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import StoryVerseError
 from app.database import get_db
 from app.schemas.story import (
     CharacterCreate,
@@ -15,13 +16,15 @@ from app.services.story_service import StoryService
 router = APIRouter(prefix="/api/stories", tags=["stories"])
 
 
-def _resolve_owner(x_owner_id: str | None = Header(default=None)) -> str | None:
-    return x_owner_id.strip() if x_owner_id else None
+def _require_owner(x_owner_id: str | None = Header(default=None)) -> str:
+    if not x_owner_id or not x_owner_id.strip():
+        raise StoryVerseError("X-Owner-Id header is required", code="unauthorized", status_code=401)
+    return x_owner_id.strip()
 
 
 @router.get("", response_model=list[StoryRead])
 async def list_stories(
-    owner_id: str | None = Depends(_resolve_owner),
+    owner_id: str = Depends(_require_owner),
     db: AsyncSession = Depends(get_db),
 ) -> list[StoryRead]:
     stories = await StoryService.list_stories(db, owner_id=owner_id)
@@ -31,7 +34,7 @@ async def list_stories(
 @router.post("", response_model=StoryRead, status_code=status.HTTP_201_CREATED)
 async def create_story(
     payload: StoryCreate,
-    owner_id: str | None = Depends(_resolve_owner),
+    owner_id: str = Depends(_require_owner),
     db: AsyncSession = Depends(get_db),
 ) -> StoryRead:
     story = await StoryService.create_story(db, payload, owner_id=owner_id)
@@ -41,7 +44,7 @@ async def create_story(
 @router.get("/{story_id}", response_model=StoryRead)
 async def get_story(
     story_id: str,
-    owner_id: str | None = Depends(_resolve_owner),
+    owner_id: str = Depends(_require_owner),
     db: AsyncSession = Depends(get_db),
 ) -> StoryRead:
     story = await StoryService.get_story(db, story_id, owner_id=owner_id)
@@ -51,7 +54,7 @@ async def get_story(
 @router.get("/{story_id}/characters", response_model=list[CharacterRead])
 async def list_characters(
     story_id: str,
-    owner_id: str | None = Depends(_resolve_owner),
+    owner_id: str = Depends(_require_owner),
     db: AsyncSession = Depends(get_db),
 ) -> list[CharacterRead]:
     chars = await StoryService.list_characters(db, story_id, owner_id=owner_id)
@@ -66,7 +69,7 @@ async def list_characters(
 async def create_character(
     story_id: str,
     payload: CharacterCreate,
-    owner_id: str | None = Depends(_resolve_owner),
+    owner_id: str = Depends(_require_owner),
     db: AsyncSession = Depends(get_db),
 ) -> CharacterRead:
     char = await StoryService.create_character(db, story_id, payload, owner_id=owner_id)
@@ -81,14 +84,12 @@ async def create_character(
 async def create_session(
     story_id: str,
     payload: SessionCreate,
-    owner_id: str | None = Depends(_resolve_owner),
+    owner_id: str = Depends(_require_owner),
     db: AsyncSession = Depends(get_db),
 ) -> SessionRead:
-    effective_owner = owner_id or payload.owner_id
-    if owner_id:
-        payload = payload.model_copy(update={"owner_id": owner_id})
-    session = await StoryService.create_session(db, story_id, payload, owner_id=effective_owner)
-    story = await StoryService.get_story(db, story_id, owner_id=effective_owner)
+    payload = payload.model_copy(update={"owner_id": owner_id})
+    session = await StoryService.create_session(db, story_id, payload, owner_id=owner_id)
+    story = await StoryService.get_story(db, story_id, owner_id=owner_id)
     return SessionRead(
         id=session.id,
         story_id=session.story_id,

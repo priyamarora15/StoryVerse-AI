@@ -113,4 +113,5 @@ class SessionInspectorRead(BaseModel):
     billed_cost_usd: float | None = None
     estimated_only_cost_usd: float | None = None
     has_estimated_usage: bool = False
+    last_suggested_actions: list[str] = Field(default_factory=list)
     recent_usage: list[UsageRecordRead]

@@ -69,9 +69,11 @@ def test_suggestion_validator_supports_custom_story_items_generically() -> None:
 async def test_narrative_constraint_returns_in_world_response_not_error(
     client, session_factory, test_settings
 ) -> None:
+    hdr = {"X-Owner-Id": "constraint_tester"}
     s1 = (
         await client.post(
             f"/api/stories/{DROWNED_ARCHIVE_ID}/sessions",
+            headers=hdr,
             json={"owner_id": "constraint_tester"},
         )
     ).json()
@@ -135,7 +137,7 @@ async def test_narrative_constraint_returns_in_world_response_not_error(
     assert any(e["type"] == "narrative_correction" for e in captured)
     assert not any(e["type"] == "turn_failed" for e in captured)
 
-    state = (await client.get(f"/api/sessions/{s1['id']}/state")).json()
+    state = (await client.get(f"/api/sessions/{s1['id']}/state", headers=hdr)).json()
     assert state["state_data"]["flags"]["chamber_unlocked"] is False
     assert state["state_data"]["item_owners"]["Brass Key"] == "Mira"
 
@@ -144,9 +146,11 @@ async def test_narrative_constraint_returns_in_world_response_not_error(
 async def test_full_12_step_key_transfer_return_and_unlock_scenario(
     client, turn_service: TurnService
 ) -> None:
+    hdr = {"X-Owner-Id": "scenario_player"}
     s1 = (
         await client.post(
             f"/api/stories/{DROWNED_ARCHIVE_ID}/sessions",
+            headers=hdr,
             json={"owner_id": "scenario_player"},
         )
     ).json()
@@ -170,7 +174,7 @@ async def test_full_12_step_key_transfer_return_and_unlock_scenario(
         emit=_noop_emit,
     )
     assert t2.status == TurnStatus.COMPLETED.value
-    st2 = (await client.get(f"/api/sessions/{s1['id']}/state")).json()
+    st2 = (await client.get(f"/api/sessions/{s1['id']}/state", headers=hdr)).json()
     assert "Brass Key" not in st2["state_data"]["inventory"]
     assert st2["state_data"]["item_owners"]["Brass Key"] == "Mira"
     assert all("Use the Brass Key" not in a for a in t2.suggested_actions)
@@ -182,7 +186,7 @@ async def test_full_12_step_key_transfer_return_and_unlock_scenario(
         emit=_noop_emit,
     )
     assert t3.status == TurnStatus.COMPLETED.value
-    st3 = (await client.get(f"/api/sessions/{s1['id']}/state")).json()
+    st3 = (await client.get(f"/api/sessions/{s1['id']}/state", headers=hdr)).json()
     assert st3["state_data"]["flags"]["chamber_unlocked"] is False
 
     # 8. Ask Mira to return the key -> ownership restored
@@ -192,7 +196,7 @@ async def test_full_12_step_key_transfer_return_and_unlock_scenario(
         emit=_noop_emit,
     )
     assert t4.status == TurnStatus.COMPLETED.value
-    st4 = (await client.get(f"/api/sessions/{s1['id']}/state")).json()
+    st4 = (await client.get(f"/api/sessions/{s1['id']}/state", headers=hdr)).json()
     assert "Brass Key" in st4["state_data"]["inventory"]
     assert st4["state_data"]["item_owners"]["Brass Key"] == "Player"
 
@@ -203,7 +207,7 @@ async def test_full_12_step_key_transfer_return_and_unlock_scenario(
         emit=_noop_emit,
     )
     assert t5.status == TurnStatus.COMPLETED.value
-    st5 = (await client.get(f"/api/sessions/{s1['id']}/state")).json()
+    st5 = (await client.get(f"/api/sessions/{s1['id']}/state", headers=hdr)).json()
     assert st5["state_data"]["flags"]["chamber_unlocked"] is True
     assert "Unlocked the sealed chamber" in st5["state_data"]["completed_events"]
     assert all("sealed chamber" not in q.lower() for q in st5["state_data"]["active_quests"])
@@ -301,3 +305,168 @@ def test_semantic_consistency_rejects_contradictory_unlock_claim() -> None:
             [("Narrator", "The heavy iron door swings open with a groan.")],
             locked_state,
         )
+
+
+@pytest.mark.asyncio
+async def test_incomplete_multi_item_transfer_and_contradiction_rejected(
+    client, session_factory, test_settings
+) -> None:
+    hdr = {"X-Owner-Id": "incomp_tester"}
+    story = (
+        await client.post(
+            "/api/stories",
+            headers=hdr,
+            json={
+                "title": "Harbor Vault",
+                "genre": "Mystery",
+                "premise": "A flooded harbor vault holds records behind an iron door.",
+                "opening_narration": "Waves lap at the stone floor beside Mira.",
+                "starting_location": "Vault Gate",
+                "starting_inventory": ["Brass Key", "Rusty Crowbar"],
+                "starting_quests": ["Open the vault"],
+                "characters": [
+                    {
+                        "name": "Mira",
+                        "role": "Archivist",
+                        "personality": "Calm",
+                        "motivation": "Preserve records",
+                        "speaking_style": "Measured",
+                    }
+                ],
+            },
+        )
+    ).json()
+    sess = (
+        await client.post(
+            f"/api/stories/{story['id']}/sessions",
+            headers=hdr,
+            json={"owner_id": "incomp_tester"},
+        )
+    ).json()
+
+    class IncompletePatchProvider(LLMProvider):
+        provider_name = "mock"
+        model_name = "incomplete-v1"
+        is_mock = True
+
+        async def stream_chat(
+            self, messages, max_tokens, model_override=None
+        ) -> AsyncIterator[LLMStreamChunk]:
+            # Dialogue claims Mira took both, but STATE only transfers Brass Key
+            text = (
+                "[[SPEAKER:Mira]]\n"
+                '"I will keep both the Brass Key and Rusty Crowbar safe."\n'
+                '[[STATE]]\n{"transfer_items": [{"item": "Brass Key", "to_owner": "Mira"}]}\n'
+                "[[END_STATE]]"
+            )
+            yield LLMStreamChunk(
+                text=text,
+                usage=LLMUsage(
+                    input_tokens=40, output_tokens=20, total_tokens=60, is_estimated=True
+                ),
+            )
+
+        async def complete_chat(self, messages, max_tokens, model_override=None):
+            return "Summary", LLMUsage(input_tokens=10, output_tokens=5, total_tokens=15)
+
+    service = TurnService(session_factory, test_settings, IncompletePatchProvider())
+    failed = await service.execute_turn(
+        sess["id"],
+        TurnSubmitPayload(
+            client_request_id="inc-1",
+            user_input="I give both my Brass Key and Rusty Crowbar to Mira for safekeeping.",
+        ),
+        emit=_noop_emit,
+    )
+    assert failed.status == TurnStatus.FAILED.value
+    # Neither item should have been partially transferred
+    st = (await client.get(f"/api/sessions/{sess['id']}/state", headers=hdr)).json()
+    assert st["state_data"]["inventory"] == ["Brass Key", "Rusty Crowbar"]
+    assert st["version"] == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_owner_headers_template_protection_and_tail_messages(
+    client, db
+) -> None:
+    # Missing or blank X-Owner-Id must be rejected with 401
+    assert (await client.get("/api/sessions")).status_code == 401
+    assert (await client.get("/api/sessions", headers={"X-Owner-Id": "   "})).status_code == 401
+    assert (await client.get("/api/stories")).status_code == 401
+
+    # Shared template cannot be modified via POST /characters
+    mod_resp = await client.post(
+        f"/api/stories/{DROWNED_ARCHIVE_ID}/characters",
+        headers={"X-Owner-Id": "attacker"},
+        json={
+            "name": "Intruder",
+            "role": "Hacker",
+            "personality": "Sneaky",
+            "motivation": "Corrupt template",
+            "speaking_style": "Brief",
+        },
+    )
+    assert mod_resp.status_code == 422
+
+    # Custom story inspector must NOT return Mira/Rowan suggestions
+    hdr = {"X-Owner-Id": "custom_owner"}
+    custom_story = (
+        await client.post(
+            "/api/stories",
+            headers=hdr,
+            json={
+                "title": "Clockwork Spire",
+                "genre": "Steampunk",
+                "premise": "A brass spire ticks above the clouds.",
+                "opening_narration": "Gears whir beneath your boots.",
+                "starting_location": "Gear Deck",
+                "starting_inventory": ["Bronze Wrench"],
+                "starting_quests": ["Inspect the main gear"],
+                "characters": [
+                    {
+                        "name": "Vesper",
+                        "role": "Engineer",
+                        "personality": "Sharp",
+                        "motivation": "Fix the spire",
+                        "speaking_style": "Clipped",
+                    }
+                ],
+            },
+        )
+    ).json()
+    csess = (
+        await client.post(
+            f"/api/stories/{custom_story['id']}/sessions",
+            headers=hdr,
+            json={"owner_id": "custom_owner"},
+        )
+    ).json()
+    insp = (
+        await client.get(f"/api/sessions/{csess['id']}/inspector", headers=hdr)
+    ).json()
+    assert all("Mira" not in a and "Rowan" not in a for a in insp["last_suggested_actions"])
+
+    # Tail pagination on >200 messages returns the newest 200 messages
+    from app.models.session import Message
+
+    for seq in range(2, 215):
+        db.add(
+            Message(
+                session_id=csess["id"],
+                sequence_num=seq,
+                role="user",
+                speaker_name="Player",
+                content=f"Message #{seq}",
+                is_committed=True,
+            )
+        )
+    await db.commit()
+
+    tail_msgs = (
+        await client.get(
+            f"/api/sessions/{csess['id']}/messages?limit=200&tail=true", headers=hdr
+        )
+    ).json()
+    assert len(tail_msgs) == 200
+    assert tail_msgs[0]["sequence_num"] == 15
+    assert tail_msgs[-1]["sequence_num"] == 214

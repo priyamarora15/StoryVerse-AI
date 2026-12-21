@@ -2,7 +2,11 @@ import copy
 import re
 from typing import Any
 
-from app.core.exceptions import NarrativeConstraintError, ValidationError
+from app.core.exceptions import (
+    NarrativeConstraintError,
+    SemanticConsistencyError,
+    ValidationError,
+)
 from app.schemas.turn import StatePatch
 
 
@@ -50,12 +54,18 @@ class StateManager:
             next_state["location"] = patch.location
             events.append(f"Moved to {patch.location}")
 
-        # 1. Additions to player inventory (avoid duplicating items already owned by a character)
+        # 1. Additions to player inventory (reject duplicating items already owned by a character)
         for item in patch.add_inventory:
             clean = item.strip()
             if not clean:
                 continue
             existing_key = _find_owner_key_ci(item_owners, clean)
+            if existing_key is not None and item_owners[existing_key] != "Player":
+                raise NarrativeConstraintError(
+                    f"Cannot acquire '{clean}': already held by {item_owners[existing_key]}",
+                    missing_item=existing_key,
+                    held_by=item_owners[existing_key],
+                )
             if existing_key is None:
                 item_owners[clean] = "Player"
                 events.append(f"Acquired {clean}")
@@ -213,14 +223,20 @@ class StateManager:
     def validate_semantic_consistency(
         generated_segments: list[tuple[str, str]],
         new_state: dict[str, Any],
+        *,
+        pre_turn_state: dict[str, Any] | None = None,
+        user_input: str = "",
     ) -> None:
         """
         Verify that generated narrative does not contradict the authoritative post-turn
-        state (e.g. claiming a locked chamber swung open while chamber_unlocked is false).
+        state (e.g. claiming a locked chamber swung open while chamber_unlocked is false,
+        or claiming a character kept/took an item that remains in player inventory).
         """
         flags = new_state.get("flags") or {}
+        item_owners: dict[str, str] = new_state.get("item_owners") or {}
+        combined = " ".join(text.lower() for _, text in generated_segments)
+
         if flags.get("chamber_unlocked") is False:
-            combined = " ".join(text.lower() for _, text in generated_segments)
             unlock_claim = re.search(
                 r"\b(door|chamber|vault)\s+(swings?|creaks?|slides?)\s+open\b"
                 r"|\bthe\s+bolt\s+retracts\b"
@@ -228,12 +244,48 @@ class StateManager:
                 combined,
             )
             if unlock_claim:
-                held_by = _find_owner_ci(new_state.get("item_owners") or {}, "Brass Key")
+                held_by = _find_owner_ci(item_owners, "Brass Key")
                 raise NarrativeConstraintError(
                     "Generated narrative claimed the chamber unlocked while it remains locked",
                     missing_item="Brass Key",
                     held_by=held_by,
                 )
+
+        # Detect incomplete multi-item transfer or contradictory item-retention claims:
+        # if an item is still owned by Player in new_state, a character must not claim
+        # they are keeping/holding it, nor should an explicit multi-item give leave items behind
+        # when the narrative confirms taking them.
+        for item_name, owner in item_owners.items():
+            item_lower = item_name.lower()
+            if owner == "Player":
+                keep_claim = re.search(
+                    rf"\b(keep|keeping|hold(?:ing)?\s+onto|retain(?:ing)?|safekeeping)\b[^.!?]*\b{re.escape(item_lower)}\b"
+                    rf"|\b{re.escape(item_lower)}\b[^.!?]*\b(stays?\s+with\s+me|in\s+my\s+keeping|i['’]?ll\s+keep)\b",
+                    combined,
+                )
+                if keep_claim:
+                    raise SemanticConsistencyError(
+                        f"Narrative claimed a companion kept '{item_name}', "
+                        "but state patch left ownership with Player"
+                    )
+
+        if pre_turn_state and user_input:
+            lower_in = user_input.lower()
+            pre_inv = [str(i) for i in pre_turn_state.get("inventory", [])]
+            if any(w in lower_in for w in ("give", "hand", "entrust")) and "return" not in lower_in:
+                mentioned = [it for it in pre_inv if it.lower() in lower_in]
+                if len(mentioned) >= 2:
+                    still_with_player = [
+                        it
+                        for it in mentioned
+                        if item_owners.get(_find_owner_key_ci(item_owners, it) or "", "Player")
+                        == "Player"
+                    ]
+                    if still_with_player and len(still_with_player) < len(mentioned):
+                        raise SemanticConsistencyError(
+                            f"Incomplete multi-item transfer: {still_with_player} remained "
+                            "in player inventory"
+                        )
 
 
 def _find_ci(items: list[str], target: str) -> str | None:

@@ -1,5 +1,7 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.config import Settings
 from app.core.exceptions import ValidationError
@@ -8,11 +10,12 @@ from app.llm.mock_provider import MockLLMProvider
 from app.memory.context_builder import ContextBuilder, ContextMessage
 from app.memory.state_manager import StateManager
 from app.memory.summarizer import SummarizationService
-from app.models.session import ConversationSummary, Message
+from app.models.session import ConversationSummary, Message, StorySession
 from app.schemas.story import SessionCreate
-from app.schemas.turn import ItemTransfer, StatePatch
+from app.schemas.turn import ItemTransfer, StatePatch, TurnSubmitPayload
 from app.seed import DROWNED_ARCHIVE_ID
 from app.services.story_service import StoryService
+from app.services.turn_service import TurnService
 
 
 @pytest.mark.asyncio
@@ -205,3 +208,47 @@ async def test_summarizer_preserves_previous_summary_on_failure(db) -> None:
     )
     assert latest is not None
     assert latest.summary_text == "Valid earlier summary"
+
+
+@pytest.mark.asyncio
+async def test_no_memory_gap_before_first_summary_and_expired_reservation_recovery(
+    session_factory, test_settings
+) -> None:
+    async with session_factory() as db:
+        session = await StoryService.create_session(
+            db, DROWNED_ARCHIVE_ID, SessionCreate(owner_id="gap_tester")
+        )
+        # Add 9 messages (total 10 > recent_message_window=6, but no summary exists yet)
+        for seq in range(2, 11):
+            db.add(
+                Message(
+                    session_id=session.id,
+                    sequence_num=seq,
+                    role="user",
+                    speaker_name="Player",
+                    content=f"Early clue {seq}",
+                    is_committed=True,
+                )
+            )
+        # Also simulate an expired reservation from a crashed worker
+        await db.execute(
+            update(StorySession)
+            .where(StorySession.id == session.id)
+            .values(
+                active_turn_id="stale-worker-turn",
+                reservation_expires_at=datetime.now(UTC) - timedelta(seconds=30),
+            )
+        )
+        await db.commit()
+        session_id = session.id
+
+    service = TurnService(session_factory, test_settings, MockLLMProvider())
+    prep = await service._reserve_and_prepare(
+        session_id=session_id,
+        payload=TurnSubmitPayload(client_request_id="rec-1", user_input="Check early clues"),
+        user_input="Check early clues",
+        owner_id="gap_tester",
+    )
+    assert prep["mode"] == "execute"
+    # All 10 unsummarized messages must be included in context (no gap before first summary!)
+    assert prep["context_result"].included_recent_count == 10

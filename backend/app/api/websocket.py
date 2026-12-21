@@ -29,11 +29,16 @@ async def session_websocket(
         await websocket.close(code=1008, reason="Origin not allowed")
         return
 
-    # Validate session existence & owner access before accepting
+    # Validate owner_id & session ownership before accepting
+    if not owner_id or not owner_id.strip():
+        await websocket.close(code=1008, reason="owner_id is required")
+        return
+    clean_owner = owner_id.strip()
+
     session_factory = getattr(websocket.app.state, "session_factory", async_session_factory)
     async with session_factory() as db:
         try:
-            sess = await StoryService.get_session(db, session_id, owner_id=owner_id)
+            sess = await StoryService.get_session(db, session_id, owner_id=clean_owner)
         except StoryVerseError:
             await websocket.close(code=1008, reason="Session not found")
             return

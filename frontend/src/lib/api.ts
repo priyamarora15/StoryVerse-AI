@@ -72,7 +72,7 @@ export const storyApi = {
       `/api/sessions/${sessionId}/state`
     ),
   getMessages: (sessionId: string) =>
-    apiFetch<Message[]>(`/api/sessions/${sessionId}/messages?limit=200`),
+    apiFetch<Message[]>(`/api/sessions/${sessionId}/messages?limit=200&tail=true`),
   getInspector: (sessionId: string) =>
     apiFetch<SessionInspectorData>(`/api/sessions/${sessionId}/inspector`),
   cancelTurn: (sessionId: string, turnId: string) =>

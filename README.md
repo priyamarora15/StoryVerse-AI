@@ -49,7 +49,7 @@ Open `http://localhost:3000`.
 
 ## Enabling Real AI Mode vs. Mock Mode
 - **Mock Mode (Default)**: `LLM_PROVIDER=mock` in `backend/.env` uses `MockLLMProvider` for deterministic offline testing and demos.
-- **Real AI Mode**: Set `LLM_PROVIDER=openai` (or any OpenAI-compatible provider), `LLM_API_KEY=<your-key>`, `LLM_BASE_URL=https://api.openai.com/v1`, `LLM_MODEL=gpt-4o-mini`, and `SUMMARY_MODEL=gpt-4o-mini` in `backend/.env`.
+- **Real AI Mode**: Set `LLM_PROVIDER=openai` (or any OpenAI-compatible provider such as Groq), `LLM_API_KEY=<your-key>`, `LLM_BASE_URL=https://api.openai.com/v1` (or `https://api.groq.com/openai/v1`), `LLM_MODEL=gpt-4o-mini` (or `openai/gpt-oss-120b`), `SUMMARY_MODEL=gpt-4o-mini` (or `openai/gpt-oss-20b`), and `MAX_OUTPUT_TOKENS=2000` (recommended for reasoning models so `[[STATE]]` is never truncated) in `backend/.env`.
 
 ## Testing & Quality Commands
 ```powershell
@@ -72,6 +72,6 @@ npm run build
 - [Interview Guide](docs/INTERVIEW_GUIDE.md)
 
 ## Known Limitations
-- Uses an anonymous `X-Owner-Id` / `localStorage` owner identifier instead of full user authentication.
+- Uses an anonymous `X-Owner-Id` / `localStorage` owner identifier for PoC session isolation rather than production authentication (OAuth/JWT); anyone possessing another client's `owner_id` string could impersonate that browser profile.
 - `TurnCancellationRegistry` is in-process (single-worker); multi-worker deployments should store cancellation flags in PostgreSQL or Redis.
-- Token counts are marked `is_estimated=true` when the upstream provider omits `usage` metadata.
+- Token counts are marked `is_estimated=true` when the upstream provider omits `usage` metadata, and locally computed USD totals are labeled `Estimated Cost`.

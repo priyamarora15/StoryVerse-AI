@@ -5,7 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import Settings
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, ValidationError
+from app.memory.suggestion_validator import SuggestionValidator
 from app.models.session import (
     ConversationSummary,
     LLMUsageRecord,
@@ -13,6 +14,8 @@ from app.models.session import (
     StoryEvent,
     StorySession,
     StoryState,
+    Turn,
+    TurnStatus,
 )
 from app.models.story import Character, Story
 from app.schemas.story import CharacterCreate, SessionCreate, SessionRead, StoryCreate
@@ -128,7 +131,9 @@ class StoryService:
         payload: CharacterCreate,
         owner_id: str | None = None,
     ) -> Character:
-        await StoryService.get_story(db, story_id, owner_id=owner_id)
+        story = await StoryService.get_story(db, story_id, owner_id=owner_id)
+        if story.is_template:
+            raise ValidationError("Shared story templates cannot be modified")
         character = Character(
             story_id=story_id,
             name=payload.name.strip(),
@@ -228,8 +233,18 @@ class StoryService:
         owner_id: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        tail: bool = False,
     ) -> list[Message]:
         await StoryService.get_session(db, session_id, owner_id=owner_id)
+        if tail:
+            result = await db.scalars(
+                select(Message)
+                .where(Message.session_id == session_id, Message.is_committed.is_(True))
+                .order_by(Message.sequence_num.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+            return list(reversed(list(result.all())))
         result = await db.scalars(
             select(Message)
             .where(Message.session_id == session_id, Message.is_committed.is_(True))
@@ -336,6 +351,25 @@ class StoryService:
             None,
         )
 
+        last_completed_turn = await db.scalar(
+            select(Turn)
+            .where(Turn.session_id == session_id, Turn.status == TurnStatus.COMPLETED.value)
+            .order_by(Turn.created_at.desc())
+            .limit(1)
+        )
+        story = await StoryService.get_story(db, session.story_id, owner_id=owner_id)
+        valid_char_names = {c.name for c in story.characters}
+        raw_suggestions = (
+            list(last_completed_turn.suggested_actions)
+            if last_completed_turn and last_completed_turn.suggested_actions
+            else []
+        )
+        last_suggested_actions = SuggestionValidator.filter_and_backfill(
+            raw_suggestions=raw_suggestions,
+            state_data=state.state_data,
+            valid_character_names=valid_char_names,
+        )
+
         return SessionInspectorRead(
             session_id=session.id,
             state_version=state.version,
@@ -367,5 +401,6 @@ class StoryService:
             billed_cost_usd=None,
             estimated_only_cost_usd=round(sum(est_parts), 8) if est_parts else None,
             has_estimated_usage=has_estimated,
+            last_suggested_actions=last_suggested_actions,
             recent_usage=[UsageRecordRead.model_validate(u) for u in usage_records],
         )

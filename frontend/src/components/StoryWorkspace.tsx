@@ -97,11 +97,7 @@ export function StoryWorkspace({
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [inputText, setInputText] = useState("");
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
-  const [suggestedActions, setSuggestedActions] = useState<string[]>([
-    "Ask Mira about the sealed chamber",
-    "Ask Rowan about the rising tide",
-    "Give the Brass Key to Mira",
-  ]);
+  const [suggestedActions, setSuggestedActions] = useState<string[]>([]);
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [mobileDrawer, setMobileDrawer] = useState<"none" | "left" | "right">("none");
@@ -116,6 +112,9 @@ export function StoryWorkspace({
       ]);
       setMessages(msgs);
       setInspector(insp);
+      if (insp.last_suggested_actions) {
+        setSuggestedActions(insp.last_suggested_actions);
+      }
       onSessionVersionChange(session.id, insp.state_version);
     } finally {
       setLoadingInitial(false);

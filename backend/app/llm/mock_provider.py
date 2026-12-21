@@ -123,64 +123,112 @@ class MockLLMProvider(LLMProvider):
     ) -> str:
         lower = user_msg.lower()
         inventory = [str(x) for x in state.get("inventory", [])]
+        item_owners: dict[str, str] = {
+            str(k): str(v) for k, v in (state.get("item_owners") or {}).items()
+        }
+        char_names = [str(k) for k in (state.get("character_states") or {}).keys()]
         has_brass_key = any(item.lower() == "brass key" for item in inventory)
         flags = state.get("flags", {})
         chamber_unlocked = bool(flags.get("chamber_unlocked", False))
 
-        # Scenario 0: Asking Mira to return the Brass Key
-        if ("return" in lower or "back" in lower) and "key" in lower and "mira" in lower:
-            item_owners = state.get("item_owners", {})
-            if item_owners.get("Brass Key") == "Mira" and not has_brass_key:
-                patch = {
-                    "transfer_items": [{"item": "Brass Key", "to_owner": "Player"}],
-                    "player_decision": "Retrieved the Brass Key from Mira",
-                    "completed_events_add": ["Mira returned the Brass Key to Player"],
-                }
-                return (
-                    "[[SPEAKER:Mira]]\n"
-                    '"Of course. Here is the Brass Key—just be careful with whatever lies '
-                    'behind that door."\n'
-                    f"[[STATE]]\n{json.dumps(patch)}\n[[END_STATE]]\n"
-                    '[[SUGGESTIONS]]\n["Use the Brass Key to unlock the sealed chamber", '
-                    '"Ask Rowan about the storm"]\n[[END_SUGGESTIONS]]'
-                )
+        # Generic query: "who possesses / who has / where is <item>"
+        if any(q in lower for q in ("who possesses", "who has", "who holds", "where is")):
+            for item_name, owner in item_owners.items():
+                short_name = item_name.lower().split()[-1]
+                if item_name.lower() in lower or short_name in lower:
+                    speaker = target_speaker or (char_names[0] if char_names else "Narrator")
+                    if owner == "Player":
+                        reply = f'"You still have the {item_name} in your own possession."'
+                    else:
+                        reply = f'"{owner} still holds the {item_name} right now."'
+                    return (
+                        f"[[SPEAKER:{speaker}]]\n{reply}\n"
+                        "[[STATE]]\n{}\n[[END_STATE]]\n"
+                        '[[SUGGESTIONS]]\n["Check your inventory", '
+                        '"Continue exploring"]\n[[END_SUGGESTIONS]]'
+                    )
 
-        # Scenario 1: Giving the Brass Key to Mira
-        if ("give" in lower or "hand" in lower) and "key" in lower and "mira" in lower:
-            if has_brass_key:
-                patch = {
-                    "transfer_items": [{"item": "Brass Key", "to_owner": "Mira"}],
-                    "trust_deltas": {"Mira": 10, "Rowan": -5},
-                    "player_decision": "Entrusted the Brass Key to Mira",
-                    "completed_events_add": ["Handed the Brass Key to Mira"],
-                }
-                suggestions = [
-                    "Ask Mira what she intends to do with the key",
-                    "Check with Rowan about the rising tide",
-                    "Inspect the sealed chamber door",
-                ]
-                return (
-                    "[[SPEAKER:Narrator]]\n"
-                    "You unhook the tarnished Brass Key from your coat and place it into "
-                    "Mira's gloved palm. Its cold weight leaves your pocket noticeably lighter.\n"
-                    "[[SPEAKER:Mira]]\n"
-                    '"Thank you. I will keep it safe—these records belong to history, not the '
-                    'sea. We should examine the inscription before making our next move."\n'
-                    "[[SPEAKER:Rowan]]\n"
-                    '"That was a mistake. If she opens that door, whatever sank Oakhaven '
-                    'won\'t stay buried."\n'
-                    f"[[STATE]]\n{json.dumps(patch)}\n[[END_STATE]]\n"
-                    f"[[SUGGESTIONS]]\n{json.dumps(suggestions)}\n[[END_SUGGESTIONS]]"
-                )
-            patch = {}
-            return (
-                "[[SPEAKER:Narrator]]\n"
-                "You reach into your coat pocket, but your fingers close on empty lining—you "
-                "no longer carry the Brass Key.\n"
-                f"[[STATE]]\n{json.dumps(patch)}\n[[END_STATE]]\n"
-                '[[SUGGESTIONS]]\n["Ask Mira about the key", '
-                '"Speak with Rowan"]\n[[END_SUGGESTIONS]]'
+        # Scenario 0: Returning one or more items from a character
+        if "return" in lower or "give back" in lower:
+            mentioned_char = next(
+                (c for c in char_names if c.lower() in lower),
+                target_speaker,
             )
+            if mentioned_char:
+                held_by_char = [
+                    item for item, owner in item_owners.items() if owner == mentioned_char
+                ]
+                # Determine which items were requested to be returned vs kept
+                keep_clause_idx = lower.find("keep")
+                return_part = lower[:keep_clause_idx] if keep_clause_idx != -1 else lower
+                to_return = [
+                    item
+                    for item in held_by_char
+                    if item.lower() in return_part or item.lower().split()[-1] in return_part
+                ]
+                if to_return:
+                    kept = [item for item in held_by_char if item not in to_return]
+                    patch = {
+                        "transfer_items": [
+                            {"item": item, "to_owner": "Player", "from_owner": mentioned_char}
+                            for item in to_return
+                        ],
+                        "player_decision": (
+                            f"Retrieved {', '.join(to_return)} from {mentioned_char}"
+                        ),
+                        "completed_events_add": [
+                            f"{mentioned_char} returned {', '.join(to_return)} to Player"
+                        ],
+                    }
+                    kept_note = (
+                        f" I will keep holding onto the {', '.join(kept)}." if kept else ""
+                    )
+                    return (
+                        f"[[SPEAKER:{mentioned_char}]]\n"
+                        f'"Here is the {", ".join(to_return)} back.{kept_note}"\n'
+                        f"[[STATE]]\n{json.dumps(patch)}\n[[END_STATE]]\n"
+                        '[[SUGGESTIONS]]\n["Inspect your surroundings", '
+                        '"Speak with a companion"]\n[[END_SUGGESTIONS]]'
+                    )
+
+        # Scenario 1: Giving one or multiple items to a character
+        if ("give" in lower or "hand" in lower or "entrust" in lower) and "return" not in lower:
+            recipient = next((c for c in char_names if c.lower() in lower), target_speaker)
+            if recipient:
+                to_give = [
+                    item
+                    for item in inventory
+                    if item.lower() in lower or item.lower().split()[-1] in lower
+                ]
+                if to_give:
+                    patch = {
+                        "transfer_items": [
+                            {"item": item, "to_owner": recipient} for item in to_give
+                        ],
+                        "trust_deltas": {recipient: 5},
+                        "player_decision": f"Entrusted {', '.join(to_give)} to {recipient}",
+                        "completed_events_add": [
+                            f"Handed {', '.join(to_give)} to {recipient}"
+                        ],
+                    }
+                    return (
+                        "[[SPEAKER:Narrator]]\n"
+                        f"You hand the {', '.join(to_give)} over to {recipient} for safekeeping.\n"
+                        f"[[SPEAKER:{recipient}]]\n"
+                        f'"Thank you. I will keep the {", ".join(to_give)} safe."\n'
+                        f"[[STATE]]\n{json.dumps(patch)}\n[[END_STATE]]\n"
+                        f'[[SUGGESTIONS]]\n["Ask {recipient} to return the {to_give[0]}"]\n'
+                        "[[END_SUGGESTIONS]]"
+                    )
+                if "key" in lower and not has_brass_key:
+                    return (
+                        "[[SPEAKER:Narrator]]\n"
+                        "You reach into your coat pocket, but your fingers close on empty "
+                        "lining—you no longer carry the Brass Key.\n"
+                        "[[STATE]]\n{}\n[[END_STATE]]\n"
+                        '[[SUGGESTIONS]]\n["Ask Mira about the key", '
+                        '"Speak with Rowan"]\n[[END_SUGGESTIONS]]'
+                    )
 
         # Scenario 2: Attempting to unlock the chamber
         if ("unlock" in lower or "open" in lower) and (

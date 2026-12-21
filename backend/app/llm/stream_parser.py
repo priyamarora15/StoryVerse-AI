@@ -77,6 +77,9 @@ class StreamProtocolParser:
         events = self._drain(final=True)
         self._close_current_speaker(events)
 
+        if self._mode == "state":
+            raise ValueError("Incomplete AI stream: missing [[END_STATE]]")
+
         state_raw = "".join(self._state_chunks).strip()
         if state_raw:
             try:
@@ -177,6 +180,10 @@ class StreamProtocolParser:
                 self._close_current_speaker(events)
                 self._buffer = self._buffer[len(tag) :]
                 self._mode = "suggestions"
+                continue
+            if tag in ("[[END_STATE]]", "[[END_SUGGESTIONS]]"):
+                # Stray closing control marker in narrative mode must never leak to UI
+                self._buffer = self._buffer[len(tag) :]
                 continue
 
             speaker_match = _SPEAKER_TAG_RE.fullmatch(tag)

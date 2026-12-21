@@ -136,6 +136,7 @@ export interface SessionInspectorData {
   billed_cost_usd?: number | null;
   estimated_only_cost_usd?: number | null;
   has_estimated_usage?: boolean;
+  last_suggested_actions?: string[];
   recent_usage: UsageRecord[];
 }
 

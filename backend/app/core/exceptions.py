@@ -34,6 +34,14 @@ class NarrativeConstraintError(ValidationError):
         self.held_by = held_by
 
 
+class SemanticConsistencyError(ValidationError):
+    """Raised when generated narrative contradicts the validated story state."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.code = "semantic_consistency_error"
+
+
 class ConflictError(StoryVerseError):
     def __init__(self, message: str = "Concurrent modification conflict") -> None:
         super().__init__(message, code="conflict", status_code=409)

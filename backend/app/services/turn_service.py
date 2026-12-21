@@ -16,6 +16,7 @@ from app.core.exceptions import (
     NotFoundError,
     ProviderError,
     ProviderTimeoutError,
+    SemanticConsistencyError,
     ValidationError,
 )
 from app.llm.base import LLMProvider, LLMUsage
@@ -239,7 +240,12 @@ class TurnService:
                     patch=parsed_output.state_patch,
                     valid_character_names=set(characters_by_name.keys()),
                 )
-                StateManager.validate_semantic_consistency(generated_segments, new_state)
+                StateManager.validate_semantic_consistency(
+                    generated_segments,
+                    new_state,
+                    pre_turn_state=state_data,
+                    user_input=user_input,
+                )
                 validated_suggestions = SuggestionValidator.filter_and_backfill(
                     raw_suggestions=parsed_output.raw_suggestions,
                     state_data=new_state,
@@ -277,7 +283,13 @@ class TurnService:
                     }
                 )
 
-        except (ProviderError, ProviderTimeoutError, ValidationError, ValueError) as exc:
+        except (
+            ProviderError,
+            ProviderTimeoutError,
+            SemanticConsistencyError,
+            ValidationError,
+            ValueError,
+        ) as exc:
             err_msg = str(exc)
             err_code = getattr(exc, "code", "invalid_ai_output")
             await self._mark_turn_terminal(
@@ -456,6 +468,7 @@ class TurnService:
                     ),
                 )
                 .values(active_turn_id=turn_id, reservation_expires_at=expires_at)
+                .execution_options(synchronize_session=False)
             )
             if res.rowcount == 0:
                 await db.rollback()
@@ -499,45 +512,32 @@ class TurnService:
             summarized_count = latest_summary.summarized_message_count if latest_summary else 0
             summarized_up_to_seq = latest_summary.summarized_up_to_seq if latest_summary else 0
 
-            if summarized_up_to_seq > 0:
-                recent_db_msgs = (
-                    await db.scalars(
-                        select(Message)
-                        .where(
-                            Message.session_id == session_id,
-                            Message.is_committed.is_(True),
-                            Message.sequence_num > summarized_up_to_seq,
-                        )
-                        .order_by(Message.sequence_num.asc())
+            # Always fetch all committed unsummarized messages (even when summarized_up_to_seq == 0)
+            # bounded safely so there is zero memory gap before or between summaries.
+            max_unsummarized = (
+                self.settings.recent_message_window + self.settings.summary_trigger_threshold + 10
+            )
+            recent_db_msgs = (
+                await db.scalars(
+                    select(Message)
+                    .where(
+                        Message.session_id == session_id,
+                        Message.is_committed.is_(True),
+                        Message.sequence_num > summarized_up_to_seq,
                     )
-                ).all()
-                recent_msgs = [
-                    ContextMessage(
-                        role=m.role,
-                        speaker_name=m.speaker_name,
-                        content=m.content,
-                        sequence_num=m.sequence_num,
-                    )
-                    for m in recent_db_msgs
-                ]
-            else:
-                recent_db_msgs = (
-                    await db.scalars(
-                        select(Message)
-                        .where(Message.session_id == session_id, Message.is_committed.is_(True))
-                        .order_by(Message.sequence_num.desc())
-                        .limit(self.settings.recent_message_window)
-                    )
-                ).all()
-                recent_msgs = [
-                    ContextMessage(
-                        role=m.role,
-                        speaker_name=m.speaker_name,
-                        content=m.content,
-                        sequence_num=m.sequence_num,
-                    )
-                    for m in reversed(recent_db_msgs)
-                ]
+                    .order_by(Message.sequence_num.desc())
+                    .limit(max_unsummarized)
+                )
+            ).all()
+            recent_msgs = [
+                ContextMessage(
+                    role=m.role,
+                    speaker_name=m.speaker_name,
+                    content=m.content,
+                    sequence_num=m.sequence_num,
+                )
+                for m in reversed(recent_db_msgs)
+            ]
 
             context_result = self.context_builder.build(
                 story=story,
@@ -547,7 +547,7 @@ class TurnService:
                 recent_messages=recent_msgs,
                 user_input=user_input,
                 target_character=target_character,
-                preserve_all_unsummarized=summarized_up_to_seq > 0,
+                preserve_all_unsummarized=True,
             )
 
             await db.commit()
@@ -699,6 +699,7 @@ class TurnService:
                     reservation_expires_at=None,
                     last_played_at=now,
                 )
+                .execution_options(synchronize_session=False)
             )
             await db.commit()
             return new_version
@@ -729,6 +730,7 @@ class TurnService:
                 update(StorySession)
                 .where(StorySession.id == session_id, StorySession.active_turn_id == turn_id)
                 .values(active_turn_id=None, reservation_expires_at=None)
+                .execution_options(synchronize_session=False)
             )
             db.add(
                 LLMUsageRecord(

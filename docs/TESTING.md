@@ -2,30 +2,22 @@
 
 ## 1. Automated Test Suite
 
-All backend unit, integration, WebSocket, and 100-turn simulation tests are located in `backend/tests/`.
+All backend unit, integration, WebSocket, memory, pricing, isolation, and 100-turn simulation tests are located in `backend/tests/`.
 
-### Executed Command
+### Executed Commands
 ```powershell
+# SQLite isolated run
+backend\.venv\Scripts\pytest backend\tests -v
+
+# PostgreSQL isolated run
+$env:TEST_DATABASE_URL="postgresql+asyncpg://storyverse:storyverse_dev_password@localhost:5432/storyverse_test"
 backend\.venv\Scripts\pytest backend\tests -v
 ```
 
-### Observed Results (11 / 11 Passed)
-- `test_api_and_turns.py::test_story_character_and_session_lifecycle_with_isolation` — **PASSED**
-- `test_api_and_turns.py::test_drowned_archive_end_to_end_and_session_independence` — **PASSED**
-- `test_api_and_turns.py::test_invalid_character_concurrent_turn_and_failure_recovery` — **PASSED**
-- `test_api_and_turns.py::test_websocket_streaming_and_reconnect_persistence` — **PASSED**
-- `test_long_simulation.py::test_100_turn_long_conversation_simulation` — **PASSED**
-- `test_memory_and_state.py::test_context_builder_ordering_and_single_user_input` — **PASSED**
-- `test_memory_and_state.py::test_state_manager_inventory_transfer_and_constraints` — **PASSED**
-- `test_memory_and_state.py::test_summarizer_threshold_and_no_duplicate_summarization` — **PASSED**
-- `test_memory_and_state.py::test_summarizer_preserves_previous_summary_on_failure` — **PASSED**
-- `test_stream_parser.py::test_stream_parser_handles_arbitrarily_split_chunks` — **PASSED**
-- `test_stream_parser.py::test_stream_parser_rejects_invalid_state_json` — **PASSED**
-
-*Note*: Automated tests used `MockLLMProvider` and an isolated async SQLite (`aiosqlite`) test database because a local PostgreSQL server / Docker daemon was not running in this environment. Set `TEST_DATABASE_URL=postgresql+asyncpg://...` to run the identical suite against PostgreSQL.
-
-## 2. Reproducible Failure Scenarios Covered
-- **Invalid AI State Output**: `test_stream_parser_rejects_invalid_state_json` verifies malformed `[[STATE]]` JSON raises `ValueError` without leaking raw JSON.
-- **Constraint Violation**: `test_state_manager_inventory_transfer_and_constraints` verifies unlocking the sealed chamber without possessing the `Brass Key` raises `ValidationError`.
-- **Provider Failure & Timeout**: `test_invalid_character_concurrent_turn_and_failure_recovery` triggers `__SIMULATE_ERROR__` and `__SIMULATE_TIMEOUT__`, verifies `TurnStatus.FAILED`, confirms prior state and messages remain intact, and verifies safe retry with the same `client_request_id`.
-- **Concurrent Turn Conflict**: `test_invalid_character_concurrent_turn_and_failure_recovery` verifies overlapping turns on the same session raise `ConflictError`.
+### Observed Results (27 / 27 Passed on both SQLite & PostgreSQL)
+- `test_api_and_turns.py` (4 tests): Story/character/session lifecycle & isolation, The Drowned Archive end-to-end + session independence, invalid character + concurrent turn conflict + provider failure/timeout recovery, WebSocket streaming + reconnect persistence.
+- `test_long_simulation.py` (1 test): 100-turn conversation simulation verifying contiguous sequence numbers (`1..201`), bounded context size, monotonic state versions, and non-duplicating summarization.
+- `test_memory_and_state.py` (5 tests): Context ordering & single user input, inventory transfer & key constraints, summarizer threshold & non-duplication, summary failure preservation, zero-gap unsummarized context before first summary + expired reservation recovery.
+- `test_narrative_consistency.py` (8 tests): State-aware suggestion filtering, custom story item filtering, narrative constraint in-world recovery, full 12-step key transfer/return/unlock scenario, atomic multi-item transfer & single-item return, semantic consistency check, incomplete multi-item patch rejection, missing `X-Owner-Id` rejection + template protection + >200-message tail pagination.
+- `test_pricing.py` (4 tests): `openai/gpt-oss-120b` & `openai/gpt-oss-20b` cached-token pricing, env fallback rates, unconfigured model `None`.
+- `test_stream_parser.py` (5 tests): 1-character chunk-split parsing, invalid `[[STATE]]` JSON rejection, leading colon stripping & `[[SPEAKER:Player]]` suppression, incomplete `[[STATE]]` stream rejection, stray `[[END_STATE]]` / `[[END_SUGGESTIONS]]` marker suppression.
